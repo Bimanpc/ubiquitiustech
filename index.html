@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AI LLM PSD Opener</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- PSD parser: psd.js -->
+  <script src="https://unpkg.com/psd/dist/psd.js"></script>
+  <style>
+    :root {
+      --bg:#0f1216; --panel:#151a21; --acc:#3a83f7; --text:#e8eef7; --muted:#9db0cc;
+      --border:#243041;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, Segoe UI, Roboto, Arial;
+    }
+    header {
+      display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; background: var(--panel); z-index: 5;
+    }
+    header h1 { font-size: 16px; margin: 0; color: var(--muted); }
+    header .actions { margin-left: auto; display: flex; gap: 8px; }
+    button, label.button {
+      background: var(--acc); color: white; border: 0; padding: 8px 12px; border-radius: 6px; cursor: pointer;
+    }
+    button.secondary { background: #2a3340; color: var(--text); }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .layout {
+      display: grid; grid-template-columns: 320px 1fr 360px; gap: 12px; padding: 12px;
+    }
+    .panel {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+      display: flex; flex-direction: column; min-height: 70vh;
+    }
+    .panel h2 {
+      margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 14px; color: var(--muted);
+    }
+    .panel .content { padding: 10px; overflow: auto; }
+    #drop {
+      border: 2px dashed var(--border); border-radius: 8px; padding: 18px; text-align: center; color: var(--muted);
+    }
+    #previewWrap { position: relative; background: #0b0e12; display: grid; place-items: center; }
+    #previewCanvas { max-width: 100%; max-height: 70vh; background: #101419; }
+    .layer-item {
+      display: grid; grid-template-columns: 40px 1fr auto; align-items: center; gap: 8px;
+      padding: 6px 8px; border-bottom: 1px solid var(--border);
+    }
+    .layer-item:hover { background: #1a2029; }
+    .thumb {
+      width: 40px; height: 24px; background: #0b0e12; border: 1px solid var(--border);
+    }
+    .layer-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .meta { color: var(--muted); font-size: 12px; }
+    .kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px 10px; }
+    .kv div { padding: 4px 0; border-bottom: 1px dashed var(--border); }
+    textarea, input[type="text"] {
+      width: 100%; background: #0f141b; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #cfe2ff; }
+    @media (max-width: 1100px) {
+      .layout { grid-template-columns: 1fr; }
+      header { flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AI LLM PSD Opener</h1>
+    <div class="row">
+      <label class="button" for="fileInput">Open PSD</label>
+      <input id="fileInput" type="file" accept=".psd" style="display:none" />
+      <button id="exportPng" class="secondary" disabled>Export PNG</button>
+      <button id="exportJson" class="secondary" disabled>Export JSON</button>
+    </div>
+    <div class="actions">
+      <button id="reset" class="secondary">Reset</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Left: File & layers -->
+    <section class="panel">
+      <h2>File & layers</h2>
+      <div class="content">
+        <div id="drop">Drop a .psd file here or use “Open PSD”.</div>
+        <div id="fileMeta" style="margin-top:10px"></div>
+        <div id="layers"></div>
+      </div>
+    </section>
+
+    <!-- Center: Preview -->
+    <section class="panel">
+      <h2>Preview</h2>
+      <div class="content" id="previewWrap">
+        <canvas id="previewCanvas"></canvas>
+      </div>
+    </section>
+
+    <!-- Right: AI assistant -->
+    <section class="panel">
+      <h2>AI assistant</h2>
+      <div class="content" style="display:flex; flex-direction: column; gap:10px;">
+        <div class="kv" id="aiSummary"></div>
+        <textarea id="aiPrompt" rows="6" placeholder="Ask about the PSD: structure, layer suggestions, export plan..."></textarea>
+        <div class="row">
+          <input id="apiUrl" type="text" placeholder="LLM API endpoint (POST)" />
+        </div>
+        <div class="row">
+          <input id="apiKey" type="text" placeholder="Authorization header (optional)" />
+          <button id="askAI">Ask AI</button>
+        </div>
+        <div class="log" id="aiResult"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // State
+    let psd = null;
+    let tree = null;
+    let renderedCanvas = null;
+
+    // Elements
+    const fileInput = document.getElementById('fileInput');
+    const drop = document.getElementById('drop');
+    const fileMeta = document.getElementById('fileMeta');
+    const layersEl = document.getElementById('layers');
+    const previewCanvas = document.getElementById('previewCanvas');
+    const exportPngBtn = document.getElementById('exportPng');
+    const exportJsonBtn = document.getElementById('exportJson');
+    const resetBtn = document.getElementById('reset');
+
+    const aiSummary = document.getElementById('aiSummary');
+    const aiPrompt = document.getElementById('aiPrompt');
+    const askAI = document.getElementById('askAI');
+    const apiUrl = document.getElementById('apiUrl');
+    const apiKey = document.getElementById('apiKey');
+    const aiResult = document.getElementById('aiResult');
+
+    // File handlers
+    fileInput.addEventListener('change', async (e) => {
+      if (e.target.files?.length) loadPSD(e.target.files[0]);
+    });
+
+    ['dragenter','dragover'].forEach(evt =>
+      drop.addEventListener(evt, (e) => { e.preventDefault(); drop.style.borderColor = '#3a83f7'; })
+    );
+    ['dragleave','drop'].forEach(evt =>
+      drop.addEventListener(evt, (e) => { e.preventDefault(); drop.style.borderColor = 'var(--border)'; })
+    );
+    drop.addEventListener('drop', (e) => {
+      const file = e.dataTransfer.files?.[0];
+      if (file && file.name.toLowerCase().endsWith('.psd')) loadPSD(file);
+    });
+
+    resetBtn.addEventListener('click', () => {
+      psd = tree = renderedCanvas = null;
+      fileInput.value = '';
+      layersEl.innerHTML = '';
+      fileMeta.innerHTML = '';
+      aiSummary.innerHTML = '';
+      aiResult.textContent = '';
+      aiPrompt.value = '';
+      exportPngBtn.disabled = true;
+      exportJsonBtn.disabled = true;
+      const ctx = previewCanvas.getContext('2d');
+      ctx.clearRect(0,0,previewCanvas.width, previewCanvas.height);
+    });
+
+    async function loadPSD(file) {
+      try {
+        const buf = await file.arrayBuffer();
+        psd = await PSD.fromArrayBuffer(buf);
+        tree = psd.tree();
+        // Render full composite preview
+        renderedCanvas = psd.image.toCanvas();
+        fitCanvasTo(renderedCanvas);
+        // Populate meta and layers
+        renderMeta(psd.header(), file);
+        renderLayers(tree);
+        exportPngBtn.disabled = false;
+        exportJsonBtn.disabled = false;
+      } catch (err) {
+        console.error(err);
+        alert('Failed to open PSD. The file may be unsupported or corrupted.');
+      }
+    }
+
+    function fitCanvasTo(srcCanvas) {
+      const ctx = previewCanvas.getContext('2d');
+      // Resize destination canvas to source
+      previewCanvas.width = srcCanvas.width;
+      previewCanvas.height = srcCanvas.height;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.clearRect(0,0,previewCanvas.width, previewCanvas.height);
+      ctx.drawImage(srcCanvas, 0, 0);
+    }
+
+    function renderMeta(header, file) {
+      const kb = (file.size/1024).toFixed(1);
+      const wh = `${header.width} × ${header.height}`;
+      const depth = `${header.depth}-bit`;
+      const color = header.channels + ' channels';
+      fileMeta.innerHTML = `
+        <div class="kv">
+          <div>Filename</div><div>${file.name}</div>
+          <div>Size</div><div>${kb} KB</div>
+          <div>Canvas</div><div>${wh}</div>
+          <div>Depth</div><div>${depth}</div>
+          <div>Color</div><div>${color}</div>
+        </div>`;
+      // Quick AI summary scaffold
+      aiSummary.innerHTML = `
+        <div>Estimated layers</div><div>${tree.descendants().length}</div>
+        <div>Has groups</div><div>${tree.children().some(c=>c.isGroup()) ? 'Yes' : 'No'}</div>
+        <div>Top-level count</div><div>${tree.children().length}</div>`;
+    }
+
+    function renderLayers(tree) {
+      layersEl.innerHTML = '';
+      const flat = tree.descendants().filter(n => n.isLayer()); // ignore groups in flat list
+      flat.forEach((node, idx) => {
+        const info = node.layer;
+        const item = document.createElement('div');
+        item.className = 'layer-item';
+        const thumb = document.createElement('canvas');
+        thumb.className = 'thumb';
+        // Try to render a small thumbnail
+        try {
+          const c = node.toPng();
+          const tctx = thumb.getContext('2d');
+          const scale = Math.min(thumb.width / c.width, thumb.height / c.height, 1);
+          const w = Math.floor(c.width * scale);
+          const h = Math.floor(c.height * scale);
+          tctx.clearRect(0,0,thumb.width,thumb.height);
+          tctx.drawImage(c, (thumb.width - w)/2, (thumb.height - h)/2, w, h);
+        } catch (e) {
+          // Some layers (adjustments) may not render; leave blank.
+        }
+        const name = document.createElement('div');
+        name.className = 'layer-name';
+        name.textContent = info.name || `(Layer ${idx})`;
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = `${info.visible ? '👁' : '🚫'}  ${info.opacity}%  ${info.blendMode}`;
+        item.appendChild(thumb);
+        item.appendChild(name);
+        item.appendChild(meta);
+        item.addEventListener('click', () => {
+          // Show this layer on the preview canvas centered on the PSD canvas
+          try {
+            const c = node.toPng();
+            fitCanvasTo(psd.image.toCanvas()); // redraw base
+            const ctx = previewCanvas.getContext('2d');
+            ctx.drawImage(c, info.left, info.top);
+          } catch (e) {
+            alert('This layer cannot be rendered directly.');
+          }
+        });
+        layersEl.appendChild(item);
+      });
+    }
+
+    // Export
+    exportPngBtn.addEventListener('click', () => {
+      if (!renderedCanvas) return;
+      const a = document.createElement('a');
+      a.download = 'export.png';
+      a.href = renderedCanvas.toDataURL('image/png');
+      a.click();
+    });
+
+    exportJsonBtn.addEventListener('click', () => {
+      if (!tree) return;
+      const payload = tree.export(); // psd.js structural JSON
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.download = 'layers.json';
+      a.href = URL.createObjectURL(blob);
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    });
+
+    // AI: send structured PSD context + user prompt
+    askAI.addEventListener('click', async () => {
+      const endpoint = apiUrl.value.trim();
+      const key = apiKey.value.trim();
+      if (!endpoint) {
+        alert('Enter your LLM API endpoint URL.');
+        return;
+      }
+      const baseContext = tree ? {
+        canvas: { width: psd.header().width, height: psd.header().height, depth: psd.header().depth, channels: psd.header().channels },
+        topLevelCount: tree.children().length,
+        layers: tree.descendants().filter(n=>n.isLayer()).slice(0, 100).map(n => ({
+          name: n.layer.name,
+          visible: n.layer.visible,
+          opacity: n.layer.opacity,
+          blendMode: n.layer.blendMode,
+          left: n.layer.left, top: n.layer.top, right: n.layer.right, bottom: n.layer.bottom
+        }))
+      } : {};
+      const prompt = aiPrompt.value.trim() || 'Summarize the PSD structure and suggest non-destructive export strategies.';
+      const body = {
+        // Adapt this to your provider’s schema (e.g., OpenAI/Ollama/Azure/etc.)
+        model: "auto",
+        messages: [
+          { role: "system", content: "You are a helpful PSD assistant. Provide concise, actionable guidance." },
+          { role: "user", content: `Context:\n${JSON.stringify(baseContext)}\n\nQuestion:\n${prompt}` }
+        ],
+        temperature: 0.2
+      };
+      aiResult.textContent = 'Thinking...';
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(key ? { 'Authorization': key } : {})
+          },
+          body: JSON.stringify(body)
+        });
+        if (!res.ok) throw new Error('LLM request failed: ' + res.status);
+        const json = await res.json();
+        // Try common shapes
+        const text =
+          json.choices?.[0]?.message?.content ||
+          json.message?.content ||
+          json.output?.text ||
+          JSON.stringify(json, null, 2);
+        aiResult.textContent = text;
+      } catch (err) {
+        aiResult.textContent = 'Error: ' + err.message;
+      }
+    });
+  </script>
+</body>
+</html>
